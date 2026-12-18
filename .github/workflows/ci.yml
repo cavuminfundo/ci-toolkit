@@ -1,0 +1,77 @@
+name: Toolkit CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: astral-sh/setup-uv@v4
+
+      - name: Validate YAML, bytecode syntax, and test portability
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --with pyyaml python3 -c '
+          from pathlib import Path
+          import yaml
+          files = sorted(Path(".github").rglob("*.yml")) + sorted(Path(".github").rglob("*.yaml"))
+          if not files:
+              raise SystemExit("No workflow/action YAML files found")
+          for path in files:
+              yaml.safe_load(path.read_text(encoding="utf-8"))
+          print(f"Validated {len(files)} YAML files")
+          '
+          python3 -m py_compile runner/*.py tests/*.py
+          python3 runner/check_portability.py --repo .
+
+  test-sharded:
+    needs: [validate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: astral-sh/setup-uv@v4
+
+      - name: Run sharded smoke tests
+        shell: bash
+        env:
+          MATRIX_SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          VENV_DIR="$RUNNER_TEMP/ci-venv"
+          uv venv --clear --python "$(command -v python3)" "$VENV_DIR"
+          uv pip install --python "$VENV_DIR/bin/python" pytest
+          "$VENV_DIR/bin/python" runner/test_runner.py --ci --cwd . --shard "${MATRIX_SHARD}/2"

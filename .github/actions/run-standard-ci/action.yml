@@ -1,0 +1,201 @@
+name: Run Standard CI
+description: Clean-room build, portability check, and sharded test runner shared by self-hosted and GitHub-hosted jobs.
+
+inputs:
+  shard:
+    description: 'Test shard in I/N format'
+    required: false
+    default: '1/1'
+  python_version:
+    description: 'Python version for GitHub-hosted runners'
+    required: false
+    default: '3.12'
+  node_version:
+    description: 'Node.js version for GitHub-hosted runners'
+    required: false
+    default: '22'
+  docker_images:
+    description: 'Optional JSON array of {context, dockerfile, image} objects'
+    required: false
+    default: ''
+  is_self_hosted:
+    description: 'Set to "true" when running on a self-hosted runner'
+    required: false
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      with:
+        clean: true
+
+    - name: Setup Python
+      if: inputs.is_self_hosted != 'true'
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python_version }}
+
+    - name: Setup Node.js
+      if: inputs.is_self_hosted != 'true'
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node_version }}
+
+    - name: Setup uv
+      if: inputs.is_self_hosted != 'true'
+      uses: astral-sh/setup-uv@v4
+
+    - name: Clean-room build and test
+      shell: bash
+      env:
+        INPUT_SHARD: ${{ inputs.shard }}
+        INPUT_DOCKER_IMAGES: ${{ inputs.docker_images }}
+        INPUT_IS_SELF_HOSTED: ${{ inputs.is_self_hosted }}
+        RUNNER_DIR: ${{ github.action_path }}/../../runner
+      run: |
+        set -euo pipefail
+        RUNNER_DIR="$(cd "$RUNNER_DIR" && pwd)"
+
+        # Hold one FIFO lock across build and test so self-hosted runs never interleave or deadlock.
+        if [ "$INPUT_IS_SELF_HOSTED" = "true" ] && [ -z "${CI_TOOLKIT_LOCK_ENTERED:-}" ]; then
+          export CI_TOOLKIT_LOCK_ENTERED=1
+          export ANTIGRAVITY_TEST_QUEUE_DIR="/var/lock/ci_runner_queue"
+          exec python3 "$RUNNER_DIR/test_runner.py" --lock-exec \
+            --repo "$GITHUB_REPOSITORY" \
+            --repo-root "$GITHUB_WORKSPACE" \
+            -- bash -euo pipefail "$0"
+        fi
+
+        if [ "$INPUT_IS_SELF_HOSTED" = "true" ]; then
+          avail_kb="$(df -Pk / | awk 'NR==2 {print $4}')"
+          if [[ "$avail_kb" =~ ^[0-9]+$ ]] && [ "$avail_kb" -lt 5242880 ]; then
+            if command -v docker >/dev/null 2>&1; then
+              docker builder prune --filter "until=24h" -f || true
+            fi
+            avail_kb="$(df -Pk / | awk 'NR==2 {print $4}')"
+          fi
+          if ! [[ "$avail_kb" =~ ^[0-9]+$ ]] || [ "$avail_kb" -lt 5242880 ]; then
+            echo "CI_RUNNER_LOW_DISK: available=${avail_kb:-unknown}KB (minimum 5242880KB)" >&2
+            exit 1
+          fi
+        fi
+
+        STACKS_JSON="$RUNNER_TEMP/stacks.json"
+        python3 "$RUNNER_DIR/detect_stacks.py" --repo . --json > "$STACKS_JSON"
+        python3 "$RUNNER_DIR/check_portability.py" --repo .
+
+        read -r HAS_PYTHON PY_MANIFEST < <(python3 -c '
+        import json, sys
+        data = json.load(open(sys.argv[1], encoding="utf-8"))
+        has_py = "1" if "python" in data.get("stacks", []) else "0"
+        manifest = (data.get("python") or {}).get("manifest") or "-"
+        print(f"{has_py} {manifest}")
+        ' "$STACKS_JSON")
+
+        VENV_PY=""
+        if [ "$HAS_PYTHON" = "1" ]; then
+          if [ "$INPUT_IS_SELF_HOSTED" = "true" ]; then
+            export UV_CACHE_DIR="/var/cache/ci-runner/uv"
+            mkdir -p "$UV_CACHE_DIR"
+          fi
+          VENV_DIR="$RUNNER_TEMP/ci-venv"
+          uv venv --clear --python "$(command -v python3)" "$VENV_DIR"
+          VENV_PY="$VENV_DIR/bin/python"
+
+          if [ "$PY_MANIFEST" != "-" ]; then
+            if [[ "$PY_MANIFEST" == *requirements.txt ]]; then
+              uv pip install --python "$VENV_PY" -r "$PY_MANIFEST" pytest
+            else
+              HAS_PROJECT="$(python3 -c '
+        import sys, tomllib
+        with open(sys.argv[1], "rb") as fh:
+            cfg = tomllib.load(fh)
+        print("1" if "project" in cfg else "0")
+        ' "$PY_MANIFEST")"
+              MANIFEST_DIR="$(dirname "$PY_MANIFEST")"
+              if [ "$HAS_PROJECT" = "1" ]; then
+                uv pip install --python "$VENV_PY" "$MANIFEST_DIR" pytest
+              elif [ -f "$MANIFEST_DIR/requirements.txt" ]; then
+                uv pip install --python "$VENV_PY" -r "$MANIFEST_DIR/requirements.txt" pytest
+              else
+                uv pip install --python "$VENV_PY" pytest
+              fi
+            fi
+          else
+            uv pip install --python "$VENV_PY" pytest
+          fi
+
+          "$VENV_PY" -c '
+        import os, py_compile, sys
+        skip = {".git", ".venv", "venv", "node_modules", "__pycache__", "dist", "build"}
+        failed = False
+        for dp, dns, fns in os.walk(".", followlinks=False):
+            dns[:] = sorted(d for d in dns if d not in skip and not os.path.islink(os.path.join(dp, d)))
+            for fn in sorted(fns):
+                path = os.path.join(dp, fn)
+                if fn.endswith(".py") and not os.path.islink(path):
+                    try:
+                        py_compile.compile(path, doraise=True)
+                    except py_compile.PyCompileError as exc:
+                        print(exc, file=sys.stderr)
+                        failed = True
+        sys.exit(1 if failed else 0)
+        '
+        fi
+
+        while IFS=$'\t' read -r node_dir has_build; do
+          [ -n "$node_dir" ] || continue
+          (
+            cd "$node_dir"
+            npm ci
+            if [ "$has_build" = "1" ]; then
+              npm run build
+            fi
+          )
+        done < <(python3 -c '
+        import json, sys
+        for entry in json.load(open(sys.argv[1], encoding="utf-8")).get("node", []):
+            d = str(entry.get("dir", "")).strip()
+            if not d or d.startswith("-") or "\t" in d or "\n" in d or ".." in d.split("/"):
+                raise SystemExit(f"Invalid node directory: {d!r}")
+            hb = "1" if entry.get("has_build") else "0"
+            print(f"{d}\t{hb}")
+        ' "$STACKS_JSON")
+
+        while IFS=$'\t' read -r ctx dockerfile image; do
+          [ -n "$image" ] || continue
+          docker buildx build --load -f "$dockerfile" -t "${image}:ci-test" "$ctx"
+        done < <(python3 -c '
+        import json, os, re, sys
+        raw = os.environ.get("INPUT_DOCKER_IMAGES", "").strip()
+        stacks = json.load(open(sys.argv[1], encoding="utf-8"))
+        if raw:
+            items = json.loads(raw)
+            if not isinstance(items, list):
+                raise SystemExit("docker_images must be a JSON array")
+        elif "Dockerfile" in stacks.get("docker", []):
+            repo = os.environ["GITHUB_REPOSITORY"].lower()
+            items = [{"context": ".", "dockerfile": "Dockerfile", "image": f"ghcr.io/{repo}"}]
+        else:
+            items = []
+        path_re = re.compile(r"^[A-Za-z0-9._/-]+$")
+        img_re = re.compile(r"^[a-z0-9][a-z0-9._-]*(?::[0-9]+)?(?:/[a-z0-9][a-z0-9._-]*)*$")
+        for item in items:
+            if not isinstance(item, dict):
+                raise SystemExit("Each docker_images entry must be an object")
+            ctx = str(item.get("context", "")).strip()
+            df = str(item.get("dockerfile", "")).strip()
+            img = str(item.get("image", "")).strip()
+            for label, val in (("context", ctx), ("dockerfile", df)):
+                if not val or val.startswith("-") or val.startswith("/") or ".." in val.split("/") or not path_re.fullmatch(val):
+                    raise SystemExit(f"Invalid docker {label}: {val!r}")
+            if not img or not img_re.fullmatch(img):
+                raise SystemExit(f"Invalid docker image: {img!r}")
+            print(f"{ctx}\t{df}\t{img}")
+        ' "$STACKS_JSON")
+
+        if [ "$HAS_PYTHON" = "1" ]; then
+          "$VENV_PY" "$RUNNER_DIR/test_runner.py" --ci --cwd . --shard "$INPUT_SHARD"
+        fi

@@ -1,0 +1,246 @@
+name: Standard CI
+
+on:
+  workflow_call:
+    inputs:
+      publish_docker:
+        description: 'Build and push container images to GHCR on main or v* tags'
+        required: false
+        type: boolean
+        default: false
+      docker_images:
+        description: 'Optional JSON array of {context, dockerfile, image} objects'
+        required: false
+        type: string
+        default: ''
+      public_shards:
+        description: 'Matrix shard count for GitHub-hosted runs (clamped 1..20)'
+        required: false
+        type: number
+        default: 1
+      force_github_hosted:
+        description: 'Run on ubuntu-latest even when the caller repository is private'
+        required: false
+        type: boolean
+        default: false
+      python_version:
+        description: 'Python version for GitHub-hosted runners'
+        required: false
+        type: string
+        default: '3.12'
+      node_version:
+        description: 'Node.js version for GitHub-hosted runners'
+        required: false
+        type: string
+        default: '22'
+      toolkit_ref:
+        description: 'Toolkit release tag (GitHub Actions pins cross-repo uses statically to v1)'
+        required: false
+        type: string
+        default: 'v1'
+
+permissions:
+  contents: read
+
+jobs:
+  ci-private:
+    if: ${{ github.event.repository.private && !inputs.force_github_hosted }}
+    runs-on: [self-hosted, linux-ci]
+    timeout-minutes: 45
+    steps:
+      - uses: cavuminfundo/ci-toolkit/.github/actions/run-standard-ci@v1
+        with:
+          shard: '1/1'
+          python_version: ${{ inputs.python_version }}
+          node_version: ${{ inputs.node_version }}
+          docker_images: ${{ inputs.docker_images }}
+          is_self_hosted: 'true'
+
+  plan-public:
+    if: ${{ !github.event.repository.private || inputs.force_github_hosted }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      total: ${{ steps.plan.outputs.total }}
+    steps:
+      - id: plan
+        shell: bash
+        env:
+          RAW_SHARDS: ${{ inputs.public_shards }}
+        run: |
+          set -euo pipefail
+          python3 -c '
+          import json, os
+          raw = os.environ.get("RAW_SHARDS", "1").strip()
+          try:
+              n = int(float(raw))
+          except ValueError:
+              n = 1
+          total = max(1, min(20, n))
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"shards={json.dumps(list(range(1, total + 1)))}\n")
+              fh.write(f"total={total}\n")
+          '
+
+  ci-public:
+    needs: [plan-public]
+    if: ${{ !github.event.repository.private || inputs.force_github_hosted }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan-public.outputs.shards) }}
+    steps:
+      - uses: cavuminfundo/ci-toolkit/.github/actions/run-standard-ci@v1
+        with:
+          shard: '${{ matrix.shard }}/${{ needs.plan-public.outputs.total }}'
+          python_version: ${{ inputs.python_version }}
+          node_version: ${{ inputs.node_version }}
+          docker_images: ${{ inputs.docker_images }}
+          is_self_hosted: 'false'
+
+  publish-private:
+    needs: [ci-private]
+    if: ${{ inputs.publish_docker && github.event.repository.private && !inputs.force_github_hosted && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+    runs-on: [self-hosted, linux-ci]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: true
+
+      - uses: actions/checkout@v4
+        with:
+          repository: cavuminfundo/ci-toolkit
+          ref: v1
+          path: .ci-toolkit
+          persist-credentials: false
+
+      - name: Stage toolkit runner outside workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/ci-toolkit-runner"
+          cp -r .ci-toolkit/runner "$RUNNER_TEMP/ci-toolkit-runner"
+          rm -rf .ci-toolkit
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push Docker images
+        shell: bash
+        env:
+          INPUT_DOCKER_IMAGES: ${{ inputs.docker_images }}
+          RUNNER_DIR: ${{ runner.temp }}/ci-toolkit-runner
+          ANTIGRAVITY_TEST_QUEUE_DIR: /var/lock/ci_runner_queue
+        run: |
+          set -euo pipefail
+          python3 "$RUNNER_DIR/test_runner.py" --lock-exec \
+            --repo "$GITHUB_REPOSITORY" \
+            --repo-root "$GITHUB_WORKSPACE" \
+            -- python3 -c '
+          import json, os, re, subprocess, sys
+          sys.path.insert(0, os.environ["RUNNER_DIR"])
+          import detect_stacks
+          raw = os.environ.get("INPUT_DOCKER_IMAGES", "").strip()
+          if raw:
+              items = json.loads(raw)
+              if not isinstance(items, list):
+                  raise SystemExit("docker_images must be a JSON array")
+          elif "Dockerfile" in detect_stacks.detect_stacks(".").get("docker", []):
+              repo = os.environ["GITHUB_REPOSITORY"].lower()
+              items = [{"context": ".", "dockerfile": "Dockerfile", "image": f"ghcr.io/{repo}"}]
+          else:
+              items = []
+          path_re = re.compile(r"^[A-Za-z0-9._/-]+$")
+          img_re = re.compile(r"^[a-z0-9][a-z0-9._-]*(?::[0-9]+)?(?:/[a-z0-9][a-z0-9._-]*)*$")
+          tag_re = re.compile(r"^[A-Za-z0-9._-]+$")
+          ref = os.environ.get("GITHUB_REF", "")
+          sha_tag = "sha-" + os.environ["GITHUB_SHA"][:12]
+          extra_tag = "latest" if ref == "refs/heads/main" else os.environ.get("GITHUB_REF_NAME", "")
+          for item in items:
+              if not isinstance(item, dict):
+                  raise SystemExit("Each docker_images entry must be an object")
+              ctx = str(item.get("context", "")).strip()
+              df = str(item.get("dockerfile", "")).strip()
+              img = str(item.get("image", "")).strip()
+              for label, val in (("context", ctx), ("dockerfile", df)):
+                  if not val or val.startswith("-") or val.startswith("/") or ".." in val.split("/") or not path_re.fullmatch(val):
+                      raise SystemExit(f"Invalid docker {label}: {val!r}")
+              if not img or not img_re.fullmatch(img):
+                  raise SystemExit(f"Invalid docker image: {img!r}")
+              cmd = ["docker", "buildx", "build", "--push", "-f", df, "-t", f"{img}:{sha_tag}"]
+              if extra_tag and tag_re.fullmatch(extra_tag):
+                  cmd.extend(["-t", f"{img}:{extra_tag}"])
+              cmd.append(ctx)
+              subprocess.run(cmd, check=True)
+          '
+
+  publish-public:
+    needs: [ci-public]
+    if: ${{ inputs.publish_docker && (!github.event.repository.private || inputs.force_github_hosted) && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: true
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push Docker images
+        shell: bash
+        env:
+          INPUT_DOCKER_IMAGES: ${{ inputs.docker_images }}
+        run: |
+          set -euo pipefail
+          python3 -c '
+          import json, os, re, subprocess
+          raw = os.environ.get("INPUT_DOCKER_IMAGES", "").strip()
+          if raw:
+              items = json.loads(raw)
+              if not isinstance(items, list):
+                  raise SystemExit("docker_images must be a JSON array")
+          elif os.path.isfile("Dockerfile") and not os.path.islink("Dockerfile"):
+              repo = os.environ["GITHUB_REPOSITORY"].lower()
+              items = [{"context": ".", "dockerfile": "Dockerfile", "image": f"ghcr.io/{repo}"}]
+          else:
+              items = []
+          path_re = re.compile(r"^[A-Za-z0-9._/-]+$")
+          img_re = re.compile(r"^[a-z0-9][a-z0-9._-]*(?::[0-9]+)?(?:/[a-z0-9][a-z0-9._-]*)*$")
+          tag_re = re.compile(r"^[A-Za-z0-9._-]+$")
+          ref = os.environ.get("GITHUB_REF", "")
+          sha_tag = "sha-" + os.environ["GITHUB_SHA"][:12]
+          extra_tag = "latest" if ref == "refs/heads/main" else os.environ.get("GITHUB_REF_NAME", "")
+          for item in items:
+              if not isinstance(item, dict):
+                  raise SystemExit("Each docker_images entry must be an object")
+              ctx = str(item.get("context", "")).strip()
+              df = str(item.get("dockerfile", "")).strip()
+              img = str(item.get("image", "")).strip()
+              for label, val in (("context", ctx), ("dockerfile", df)):
+                  if not val or val.startswith("-") or val.startswith("/") or ".." in val.split("/") or not path_re.fullmatch(val):
+                      raise SystemExit(f"Invalid docker {label}: {val!r}")
+              if not img or not img_re.fullmatch(img):
+                  raise SystemExit(f"Invalid docker image: {img!r}")
+              cmd = ["docker", "buildx", "build", "--push", "-f", df, "-t", f"{img}:{sha_tag}"]
+              if extra_tag and tag_re.fullmatch(extra_tag):
+                  cmd.extend(["-t", f"{img}:{extra_tag}"])
+              cmd.append(ctx)
+              subprocess.run(cmd, check=True)
+          '
