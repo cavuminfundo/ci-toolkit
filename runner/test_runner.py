@@ -2015,7 +2015,11 @@ def _run_lock_exec_child(cmd: list[str], repo_root: str, lock_path: str | None =
 
 def _parse_shard_arg(raw: str) -> tuple[int, int]:
     parts = raw.split("/")
-    if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+    if (
+        len(parts) != 2
+        or not (parts[0].isascii() and parts[0].isdigit())
+        or not (parts[1].isascii() and parts[1].isdigit())
+    ):
         raise ValueError(f"Invalid --shard value '{raw}': expected I/N")
     idx, total = int(parts[0]), int(parts[1])
     if total < 1 or idx < 1 or idx > total:
@@ -2178,6 +2182,7 @@ def _cmd_ci(cwd: str | None, shard: tuple[int, int] | None, as_json: bool) -> in
             print(pre_fail["output_tail"], file=sys.stderr)
         return int(pre_fail["returncode"]) or 1
 
+    py_info = None
     try:
         import detect_stacks as _detect_stacks  # noqa: PLC0415
 
@@ -2187,6 +2192,13 @@ def _cmd_ci(cwd: str | None, shard: tuple[int, int] | None, as_json: bool) -> in
     except ImportError:
         fallback_targets = _default_test_targets(Path(eff_cwd))
         test_paths = discover_test_files(eff_cwd, fallback_targets, [], list(cfg.ignore_globs))
+
+    if py_info and py_info.get("root_dir") not in (None, "."):
+        sub_root = str((Path(eff_cwd) / str(py_info["root_dir"])).resolve())
+        existing_pp = clean_env.get("PYTHONPATH", "")
+        parts_pp = [p for p in existing_pp.split(os.pathsep) if p]
+        if sub_root not in parts_pp:
+            clean_env["PYTHONPATH"] = os.pathsep.join([sub_root, *parts_pp]) if parts_pp else sub_root
 
     if not test_paths:
         payload = {

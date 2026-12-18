@@ -26,10 +26,11 @@ _PY_MANIFESTS = (
     "backend/pyproject.toml",
     "apps/api/pyproject.toml",
     "backend/requirements.txt",
+    "apps/api/requirements.txt",
 )
 _NODE_DIRS = (".", "frontend", "ui", "apps/dashboard")
 _DOCKER_CANDIDATES = ("Dockerfile", "backend/Dockerfile", "frontend/Dockerfile")
-_GITHUB_REMOTE_RE = re.compile(r"(?:^|[@/])github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?$", re.IGNORECASE)
+_GITHUB_REMOTE_RE = re.compile(r"(?:^|[@/])github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$", re.IGNORECASE)
 
 
 def _is_test_filename(fname: str) -> bool:
@@ -208,10 +209,12 @@ def detect_stacks(repo_root: str | Path) -> dict[str, Any]:
 
 
 def _parse_github_slug(root: Path) -> str | None:
+    clean_env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
     try:
         proc = subprocess.run(
             ["git", "remote", "-v"],
             cwd=root,
+            env=clean_env,
             capture_output=True,
             text=True,
             timeout=5,

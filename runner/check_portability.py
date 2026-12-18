@@ -26,8 +26,8 @@ _IGNORED_DIRS = frozenset({
     "__pycache__",
 })
 _PORTABILITY_RULES = (
-    ("HARDCODED_HOME_PATH", re.compile(r"(?:/home/[A-Za-z0-9_.-]+/|/Users/[A-Za-z0-9_.-]+/)")),
-    ("HARDCODED_SKILLS_LIBRARY", re.compile(r"/skills_library/scripts/")),
+    ("HARDCODED_HOME_PATH", re.compile(r"(?:/home/[A-Za-z0-9_.-]+(?:/|\b)|/Users/[A-Za-z0-9_.-]+(?:/|\b))")),
+    ("HARDCODED_SKILLS_LIBRARY", re.compile(r"(?:~|/[^/\s]+)/skills_library/scripts/")),
 )
 _ALLOW_MARKER = "# portability: allow"
 

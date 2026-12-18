@@ -108,14 +108,22 @@ runs:
             if [[ "$PY_MANIFEST" == *requirements.txt ]]; then
               uv pip install --python "$VENV_PY" -r "$PY_MANIFEST" pytest
             else
-              HAS_PROJECT="$(python3 -c '
+              INSTALL_SPEC="$("$VENV_PY" -c '
         import sys, tomllib
         with open(sys.argv[1], "rb") as fh:
             cfg = tomllib.load(fh)
-        print("1" if "project" in cfg else "0")
+        proj = cfg.get("project")
+        if not isinstance(proj, dict):
+            print("NONE")
+        else:
+            opt = proj.get("optional-dependencies")
+            extras = [k for k in ("test", "tests", "dev") if isinstance(opt, dict) and k in opt]
+            print("EXTRAS:" + ",".join(extras) if extras else "PLAIN")
         ' "$PY_MANIFEST")"
               MANIFEST_DIR="$(dirname "$PY_MANIFEST")"
-              if [ "$HAS_PROJECT" = "1" ]; then
+              if [[ "$INSTALL_SPEC" == EXTRAS:* ]]; then
+                uv pip install --python "$VENV_PY" "${MANIFEST_DIR}[${INSTALL_SPEC#EXTRAS:}]" pytest
+              elif [ "$INSTALL_SPEC" = "PLAIN" ]; then
                 uv pip install --python "$VENV_PY" "$MANIFEST_DIR" pytest
               elif [ -f "$MANIFEST_DIR/requirements.txt" ]; then
                 uv pip install --python "$VENV_PY" -r "$MANIFEST_DIR/requirements.txt" pytest
@@ -149,7 +157,11 @@ runs:
           [ -n "$node_dir" ] || continue
           (
             cd "$node_dir"
-            npm ci
+            if [ -f package-lock.json ]; then
+              npm ci
+            else
+              npm install --no-audit --no-fund
+            fi
             if [ "$has_build" = "1" ]; then
               npm run build
             fi

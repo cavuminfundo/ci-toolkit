@@ -33,11 +33,6 @@ on:
         required: false
         type: string
         default: '22'
-      toolkit_ref:
-        description: 'Toolkit release tag (GitHub Actions pins cross-repo uses statically to v1)'
-        required: false
-        type: string
-        default: 'v1'
 
 permissions:
   contents: read
