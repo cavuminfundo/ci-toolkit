@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       publish_docker:
-        description: 'Build and push container images to GHCR on main or v* tags'
+        description: 'Build and push container images to GHCR on main, dev, or v* tags'
         required: false
         type: boolean
         default: false
@@ -98,7 +98,7 @@ jobs:
 
   publish-private:
     needs: [ci-private]
-    if: ${{ inputs.publish_docker && github.event.repository.private && !inputs.force_github_hosted && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+    if: ${{ inputs.publish_docker && github.event_name == 'push' && github.event.repository.private && !inputs.force_github_hosted && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/v')) }}
     runs-on: [self-hosted, linux-ci]
     timeout-minutes: 30
     permissions:
@@ -159,8 +159,13 @@ jobs:
           img_re = re.compile(r"^[a-z0-9][a-z0-9._-]*(?::[0-9]+)?(?:/[a-z0-9][a-z0-9._-]*)*$")
           tag_re = re.compile(r"^[A-Za-z0-9._-]+$")
           ref = os.environ.get("GITHUB_REF", "")
+          ref_name = os.environ.get("GITHUB_REF_NAME", "").replace("/", "-")
           sha_tag = "sha-" + os.environ["GITHUB_SHA"][:12]
-          extra_tag = "latest" if ref == "refs/heads/main" else os.environ.get("GITHUB_REF_NAME", "")
+          tags = [sha_tag]
+          if ref_name and tag_re.fullmatch(ref_name):
+              tags.append(ref_name)
+          if ref == "refs/heads/main":
+              tags.append("latest")
           for item in items:
               if not isinstance(item, dict):
                   raise SystemExit("Each docker_images entry must be an object")
@@ -172,16 +177,16 @@ jobs:
                       raise SystemExit(f"Invalid docker {label}: {val!r}")
               if not img or not img_re.fullmatch(img):
                   raise SystemExit(f"Invalid docker image: {img!r}")
-              cmd = ["docker", "buildx", "build", "--push", "-f", df, "-t", f"{img}:{sha_tag}"]
-              if extra_tag and tag_re.fullmatch(extra_tag):
-                  cmd.extend(["-t", f"{img}:{extra_tag}"])
+              cmd = ["docker", "buildx", "build", "--push", "-f", df]
+              for t in tags:
+                  cmd.extend(["-t", f"{img}:{t}"])
               cmd.append(ctx)
               subprocess.run(cmd, check=True)
           '
 
   publish-public:
     needs: [ci-public]
-    if: ${{ inputs.publish_docker && (!github.event.repository.private || inputs.force_github_hosted) && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+    if: ${{ inputs.publish_docker && github.event_name == 'push' && (!github.event.repository.private || inputs.force_github_hosted) && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/v')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -220,8 +225,13 @@ jobs:
           img_re = re.compile(r"^[a-z0-9][a-z0-9._-]*(?::[0-9]+)?(?:/[a-z0-9][a-z0-9._-]*)*$")
           tag_re = re.compile(r"^[A-Za-z0-9._-]+$")
           ref = os.environ.get("GITHUB_REF", "")
+          ref_name = os.environ.get("GITHUB_REF_NAME", "").replace("/", "-")
           sha_tag = "sha-" + os.environ["GITHUB_SHA"][:12]
-          extra_tag = "latest" if ref == "refs/heads/main" else os.environ.get("GITHUB_REF_NAME", "")
+          tags = [sha_tag]
+          if ref_name and tag_re.fullmatch(ref_name):
+              tags.append(ref_name)
+          if ref == "refs/heads/main":
+              tags.append("latest")
           for item in items:
               if not isinstance(item, dict):
                   raise SystemExit("Each docker_images entry must be an object")
@@ -233,9 +243,9 @@ jobs:
                       raise SystemExit(f"Invalid docker {label}: {val!r}")
               if not img or not img_re.fullmatch(img):
                   raise SystemExit(f"Invalid docker image: {img!r}")
-              cmd = ["docker", "buildx", "build", "--push", "-f", df, "-t", f"{img}:{sha_tag}"]
-              if extra_tag and tag_re.fullmatch(extra_tag):
-                  cmd.extend(["-t", f"{img}:{extra_tag}"])
+              cmd = ["docker", "buildx", "build", "--push", "-f", df]
+              for t in tags:
+                  cmd.extend(["-t", f"{img}:{t}"])
               cmd.append(ctx)
               subprocess.run(cmd, check=True)
           '

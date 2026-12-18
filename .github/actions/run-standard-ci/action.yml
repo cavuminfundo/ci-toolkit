@@ -116,9 +116,15 @@ runs:
         if not isinstance(proj, dict):
             print("NONE")
         else:
+            deps = proj.get("dependencies")
             opt = proj.get("optional-dependencies")
             extras = [k for k in ("test", "tests", "dev") if isinstance(opt, dict) and k in opt]
-            print("EXTRAS:" + ",".join(extras) if extras else "PLAIN")
+            if extras:
+                print("EXTRAS:" + ",".join(extras))
+            elif isinstance(deps, list) and len(deps) > 0:
+                print("PLAIN")
+            else:
+                print("NONE")
         ' "$PY_MANIFEST")"
               MANIFEST_DIR="$(dirname "$PY_MANIFEST")"
               if [[ "$INSTALL_SPEC" == EXTRAS:* ]]; then
