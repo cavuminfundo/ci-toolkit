@@ -75,3 +75,14 @@ jobs:
           uv venv --clear --python "$(command -v python3)" "$VENV_DIR"
           uv pip install --python "$VENV_DIR/bin/python" pytest
           "$VENV_DIR/bin/python" runner/test_runner.py --ci --cwd . --shard "${MATRIX_SHARD}/2"
+
+  dogfood-standard-ci:
+    needs: [validate]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/standard-ci.yml
+    with:
+      publish_docker: false
+      public_shards: 2
+
