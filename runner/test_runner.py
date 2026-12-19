@@ -2163,6 +2163,11 @@ def _run_pre_checks(
     return None
 
 
+def _compute_ci_suite_timeout(cfg: RunnerConfig) -> float:
+    """Compute global --ci suite timeout scaling with configured serial_modules."""
+    return min(4800.0, max(600.0, cfg.module_timeout_s * max(4, len(cfg.serial_modules) + 2)))
+
+
 def _cmd_ci(cwd: str | None, shard: tuple[int, int] | None, as_json: bool) -> int:
     """Standalone CI mode: never imports push_gate and never writes push_gate_verified_tree.json."""
     t0 = time.monotonic()
@@ -2224,7 +2229,7 @@ def _cmd_ci(cwd: str | None, shard: tuple[int, int] | None, as_json: bool) -> in
     res = run_parallel_pytest(
         eff_cwd,
         cmd,
-        timeout=max(600.0, cfg.module_timeout_s * 4),
+        timeout=_compute_ci_suite_timeout(cfg),
         env=clean_env,
         plan=plan,
         shard_index=shard_index,
