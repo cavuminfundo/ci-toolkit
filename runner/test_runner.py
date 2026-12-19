@@ -1643,6 +1643,10 @@ def _execute_module_pool(
         out_lines = r["output"].splitlines()
         report_lines.extend(out_lines[-25:])
 
+    all_failed = file_not_found_res + invalid_cmd_res + timed_out_res + failed_res
+    if all_failed:
+        report_lines.append("Failed modules: " + ", ".join(r["module"] for r in all_failed))
+
     slowest = sorted(results, key=lambda r: -r["duration_s"])[:5]
     if slowest:
         report_lines.append("Top 5 slowest modules:")
@@ -1656,7 +1660,8 @@ def _execute_module_pool(
         f"timed_out={len(timed_out_res)} {dur_tag}"
     )
 
-    tail = "\n".join(report_lines[-50:] if len(report_lines) > 50 else report_lines)
+    max_tail_lines = 300 if all_failed else 50
+    tail = "\n".join(report_lines[-max_tail_lines:] if len(report_lines) > max_tail_lines else report_lines)
     return {
         "returncode": overall_rc,
         "timed_out": any_timed_out,

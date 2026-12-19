@@ -41,7 +41,7 @@ jobs:
   ci-private:
     if: ${{ github.event.repository.private && !inputs.force_github_hosted }}
     runs-on: [self-hosted, linux-ci]
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: cavuminfundo/ci-toolkit/.github/actions/run-standard-ci@v1
         with:
