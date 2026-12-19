@@ -53,7 +53,7 @@ runs:
         INPUT_SHARD: ${{ inputs.shard }}
         INPUT_DOCKER_IMAGES: ${{ inputs.docker_images }}
         INPUT_IS_SELF_HOSTED: ${{ inputs.is_self_hosted }}
-        RUNNER_DIR: ${{ github.action_path }}/../../runner
+        RUNNER_DIR: ${{ github.action_path }}/../../../runner
       run: |
         set -euo pipefail
         RUNNER_DIR="$(cd "$RUNNER_DIR" && pwd)"
