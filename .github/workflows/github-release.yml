@@ -49,6 +49,11 @@ jobs:
             echo "Invalid toolkit_ref: $TOOLKIT_REF" >&2
             exit 1
           fi
+          if [[ "$TOOLKIT_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            TOOLKIT_CHECKOUT_REF="$TOOLKIT_REF"
+          else
+            TOOLKIT_CHECKOUT_REF="refs/tags/$TOOLKIT_REF"
+          fi
           MANIFEST_PATH="${INPUT_MANIFEST_PATH:-version.json}"
           if [[ "$MANIFEST_PATH" == /* ]] || [[ "$MANIFEST_PATH" == -* ]] || [[ "$MANIFEST_PATH" == *".."* ]] || [[ ! "$MANIFEST_PATH" =~ ^[0-9A-Za-z._/-]+$ ]]; then
             echo "Invalid manifest_path: $MANIFEST_PATH" >&2
@@ -56,6 +61,7 @@ jobs:
           fi
           printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
           printf 'toolkit_ref=%s\n' "$TOOLKIT_REF" >> "$GITHUB_OUTPUT"
+          printf 'toolkit_checkout_ref=%s\n' "$TOOLKIT_CHECKOUT_REF" >> "$GITHUB_OUTPUT"
           printf 'manifest_path=%s\n' "$MANIFEST_PATH" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v4
@@ -67,7 +73,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: cavuminfundo/ci-toolkit
-          ref: ${{ steps.target.outputs.toolkit_ref }}
+          ref: ${{ steps.target.outputs.toolkit_checkout_ref }}
           path: .ci-toolkit
           persist-credentials: false
 
@@ -82,11 +88,14 @@ jobs:
           TITLE_FILE="$RUNNER_TEMP/release-title.txt"
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           META_FILE="$RUNNER_TEMP/release-meta.json"
+          VIEW_ERR_FILE="$RUNNER_TEMP/gh-release-view.err"
+          trap 'rm -f -- "${TITLE_FILE:-}" "${NOTES_FILE:-}" "${META_FILE:-}" "${VIEW_ERR_FILE:-}"' EXIT
 
           set +e
           python3 .ci-toolkit/runner/render_release_notes.py \
             --tag "$RELEASE_TAG" \
             --manifest "$MANIFEST_PATH" \
+            --repo-root "$PWD" \
             --title-out "$TITLE_FILE" \
             --notes-out "$NOTES_FILE" \
             --meta-out "$META_FILE"
@@ -98,23 +107,35 @@ jobs:
             exit "$RC"
           fi
 
-          EXTRA_FLAGS=()
-          if [[ "$RELEASE_TAG" == *-* ]]; then
-            EXTRA_FLAGS+=(--prerelease)
-          fi
+          set +e
+          gh release view "$RELEASE_TAG" >/dev/null 2>"$VIEW_ERR_FILE"
+          VIEW_RC=$?
+          set -e
 
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+          if [ "$VIEW_RC" -eq 0 ]; then
             if [ "$RC" -eq 0 ]; then
               RELEASE_TITLE="$(cat "$TITLE_FILE")"
               gh release edit "$RELEASE_TAG" --title "$RELEASE_TITLE" --notes-file "$NOTES_FILE"
             else
               echo "Release $RELEASE_TAG already exists and no version.json entry found; keeping existing release notes."
             fi
-          else
+          elif grep -qi "release not found" "$VIEW_ERR_FILE"; then
+            EXTRA_FLAGS=()
+            if [[ "$RELEASE_TAG" == *-* ]]; then
+              EXTRA_FLAGS+=(--prerelease)
+            fi
             if [ "$RC" -eq 0 ]; then
               RELEASE_TITLE="$(cat "$TITLE_FILE")"
               gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TITLE" --notes-file "$NOTES_FILE" "${EXTRA_FLAGS[@]}"
             else
               gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --generate-notes "${EXTRA_FLAGS[@]}"
             fi
+          else
+            echo "gh release view failed unexpectedly (exit $VIEW_RC):" >&2
+            if [ -s "$VIEW_ERR_FILE" ]; then
+              cat "$VIEW_ERR_FILE" >&2
+            else
+              echo "(empty stderr)" >&2
+            fi
+            exit "$VIEW_RC"
           fi
