@@ -101,7 +101,7 @@ def render_release_notes(tag: str, manifest_path: Path) -> dict[str, object] | N
     if not isinstance(data, dict):
         raise ValueError("version.json root must be a JSON object")
 
-    target_version = clean_tag.lstrip("v")
+    target_version = clean_tag.removeprefix("v")
     releases = data.get("releases")
     if not isinstance(releases, list):
         return None
@@ -110,7 +110,7 @@ def render_release_notes(tag: str, manifest_path: Path) -> dict[str, object] | N
     for entry in releases:
         if not isinstance(entry, dict):
             continue
-        entry_version = str(entry.get("version") or "").strip().lstrip("v")
+        entry_version = str(entry.get("version") or "").strip().removeprefix("v")
         if entry_version == target_version:
             matched = entry
             break

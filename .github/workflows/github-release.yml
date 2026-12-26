@@ -50,7 +50,7 @@ jobs:
             exit 1
           fi
           MANIFEST_PATH="${INPUT_MANIFEST_PATH:-version.json}"
-          if [[ "$MANIFEST_PATH" == /* ]] || [[ "$MANIFEST_PATH" == *".."* ]] || [[ ! "$MANIFEST_PATH" =~ ^[0-9A-Za-z._/-]+$ ]]; then
+          if [[ "$MANIFEST_PATH" == /* ]] || [[ "$MANIFEST_PATH" == -* ]] || [[ "$MANIFEST_PATH" == *".."* ]] || [[ ! "$MANIFEST_PATH" =~ ^[0-9A-Za-z._/-]+$ ]]; then
             echo "Invalid manifest_path: $MANIFEST_PATH" >&2
             exit 1
           fi
@@ -60,8 +60,9 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
-          ref: ${{ steps.target.outputs.tag }}
+          ref: refs/tags/${{ steps.target.outputs.tag }}
           clean: true
+          persist-credentials: false
 
       - uses: actions/checkout@v4
         with:

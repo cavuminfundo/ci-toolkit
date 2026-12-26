@@ -177,6 +177,64 @@ def test_invalid_tags_rejected(tmp_path: Path, bad_tag: str) -> None:
     assert proc.returncode == 1
 
 
+def test_malformed_json_manifest_raises_and_cli_exits_1(tmp_path: Path) -> None:
+    bad_manifest = tmp_path / "version.json"
+    bad_manifest.write_text("{invalid json", encoding="utf-8")
+
+    with pytest.raises(json.JSONDecodeError):
+        render_release_notes.render_release_notes("v0.4.0", bad_manifest)
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(RUNNER_DIR / "render_release_notes.py"),
+            "--tag",
+            "v0.4.0",
+            "--manifest",
+            str(bad_manifest),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 1
+    assert proc.returncode not in (0, 3)
+    assert "ERROR:" in proc.stderr
+
+
+def test_double_v_prefix_does_not_match_spurious(tmp_path: Path) -> None:
+    double_manifest = _write_manifest(
+        tmp_path,
+        {
+            "version": "0.4.0",
+            "releases": [
+                {
+                    "version": "vv0.4.0",
+                    "title": "Spurious double prefix",
+                }
+            ],
+        },
+    )
+    assert render_release_notes.render_release_notes("v0.4.0", double_manifest) is None
+
+    single_dir = tmp_path / "single"
+    single_dir.mkdir()
+    single_manifest = _write_manifest(
+        single_dir,
+        {
+            "version": "0.4.0",
+            "releases": [
+                {
+                    "version": "v0.4.0",
+                    "title": "Single prefix ok",
+                }
+            ],
+        },
+    )
+    result = render_release_notes.render_release_notes("v0.4.0", single_manifest)
+    assert result is not None
+    assert result["version"] == "0.4.0"
+
+
 def test_prerelease_detection() -> None:
     assert render_release_notes.is_prerelease("v0.5.0-rc.1") is True
     assert render_release_notes.is_prerelease("v1.0.0-alpha") is True
@@ -205,3 +263,7 @@ def test_github_release_workflow_security_and_standard_ci_compat() -> None:
     # Backwards compatibility: standard-ci.yml MUST NOT request contents: write
     std_text = (REPO_ROOT / ".github" / "workflows" / "standard-ci.yml").read_text(encoding="utf-8")
     assert "contents: write" not in std_text
+
+    assert "ref: refs/tags/${{ steps.target.outputs.tag }}" in rel_text
+    assert rel_text.count("persist-credentials: false") >= 2
+    assert '[[ "$MANIFEST_PATH" == -* ]]' in rel_text
