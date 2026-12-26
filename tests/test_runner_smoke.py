@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
+import subprocess
 import sys
 
 RUNNER_DIR = Path(__file__).resolve().parents[1] / "runner"
@@ -53,3 +55,35 @@ def test_partition_modules_for_shard_splits_deterministically() -> None:
     assert shard_1 == ["tests/test_a.py", "tests/test_c.py"]
     assert shard_2 == ["tests/test_b.py", "tests/test_d.py"]
     assert sorted(shard_1 + shard_2) == sorted(modules)
+
+
+def test_run_standard_ci_action_normalizes_relative_manifest_dir() -> None:
+    action_path = Path(__file__).resolve().parents[1] / ".github" / "actions" / "run-standard-ci" / "action.yml"
+    content = action_path.read_text(encoding="utf-8")
+
+    match = re.search(
+        r'(MANIFEST_DIR="\$\(dirname "\$PY_MANIFEST"\)"\n\s+if \[ "\$MANIFEST_DIR" = "\." \].*?\n\s+fi)',
+        content,
+        flags=re.DOTALL,
+    )
+    assert match is not None, "action.yml must normalize MANIFEST_DIR into INSTALL_DIR before uv pip install"
+    assert '"${INSTALL_DIR}[${INSTALL_SPEC#EXTRAS:}]"' in content
+    assert 'uv pip install --python "$VENV_PY" "$INSTALL_DIR" pytest' in content
+    assert '"${MANIFEST_DIR}[${INSTALL_SPEC#EXTRAS:}]"' not in content
+
+    snippet = match.group(1)
+    cases = [
+        ("pyproject.toml", "."),
+        ("backend/pyproject.toml", "./backend"),
+        ("apps/api/pyproject.toml", "./apps/api"),
+        ("./backend/pyproject.toml", "./backend"),
+        ("/tmp/app/pyproject.toml", "/tmp/app"),
+    ]
+    for py_manifest, expected in cases:
+        proc = subprocess.run(
+            ["bash", "-c", f'PY_MANIFEST="$1"\n{snippet}\nprintf "%s" "$INSTALL_DIR"', "_", py_manifest],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        assert proc.stdout == expected, f"Expected {expected!r} for {py_manifest!r}, got {proc.stdout!r}"

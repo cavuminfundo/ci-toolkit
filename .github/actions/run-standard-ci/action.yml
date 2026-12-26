@@ -127,10 +127,15 @@ runs:
                 print("NONE")
         ' "$PY_MANIFEST")"
               MANIFEST_DIR="$(dirname "$PY_MANIFEST")"
+              if [ "$MANIFEST_DIR" = "." ] || [[ "$MANIFEST_DIR" == ./* ]] || [[ "$MANIFEST_DIR" == /* ]]; then
+                INSTALL_DIR="$MANIFEST_DIR"
+              else
+                INSTALL_DIR="./$MANIFEST_DIR"
+              fi
               if [[ "$INSTALL_SPEC" == EXTRAS:* ]]; then
-                uv pip install --python "$VENV_PY" "${MANIFEST_DIR}[${INSTALL_SPEC#EXTRAS:}]" pytest
+                uv pip install --python "$VENV_PY" "${INSTALL_DIR}[${INSTALL_SPEC#EXTRAS:}]" pytest
               elif [ "$INSTALL_SPEC" = "PLAIN" ]; then
-                uv pip install --python "$VENV_PY" "$MANIFEST_DIR" pytest
+                uv pip install --python "$VENV_PY" "$INSTALL_DIR" pytest
               elif [ -f "$MANIFEST_DIR/requirements.txt" ]; then
                 uv pip install --python "$VENV_PY" -r "$MANIFEST_DIR/requirements.txt" pytest
               else
