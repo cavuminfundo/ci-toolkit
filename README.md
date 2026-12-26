@@ -5,12 +5,14 @@ Shared, stack-agnostic GitHub Actions reusable workflow, composite action, and s
 ## Contents
 
 - `.github/workflows/standard-ci.yml`: Reusable `workflow_call` workflow that routes private repositories to `[self-hosted, linux-ci]` and public repositories (or `force_github_hosted: true`) to `ubuntu-latest` with matrix sharding.
+- `.github/workflows/github-release.yml`: Reusable `workflow_call` workflow that idempotently creates or updates a GitHub Release on `v*` tags using formatted release notes from `version.json` (with automatic `--generate-notes` fallback), keeping `contents: write` isolated from CI jobs.
 - `.github/actions/run-standard-ci/action.yml`: Composite action executing clean-room Python, Node.js, and Docker verification plus sharded pytest runs.
 - `.github/workflows/ci.yml`: Public validation workflow for this repository (YAML validation, bytecode compilation, portability scan, and sharded smoke tests).
 - `runner/`: Standalone stdlib-only helpers:
   - `detect_stacks.py`: Detects Python, Node.js, Docker, and Home Assistant stacks offline.
   - `check_portability.py`: Flags hardcoded host home paths in Python test files.
   - `test_runner.py`: FIFO lock wrapper (`--lock-exec`) and auto-tuned sharded pytest executor (`--ci`).
+  - `render_release_notes.py`: Renders structured Markdown release notes and titles from `version.json` for `github-release.yml`.
 
 ## Usage
 
@@ -33,6 +35,13 @@ jobs:
     with:
       publish_docker: false
       public_shards: 2
+
+  release:
+    needs: [ci]
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+    uses: cavuminfundo/ci-toolkit/.github/workflows/github-release.yml@v1
+    permissions:
+      contents: write
 ```
 
 ## Inputs (`standard-ci.yml`)
